@@ -1,10 +1,10 @@
-// closed_loop.cpp — Task 2: Naive Benchmark (closed-loop, đo SAI có chủ đích).
+// closed_loop.cpp - the naive closed-loop benchmark (wrong on purpose).
 //
 //   loop: t0 = now(); send(req); wait(resp); record(now() - t0);
 //
-// Vấn đề (Coordinated Omission): khi server đứng 500ms, client cũng đứng theo
-// => trong 500ms đó lẽ ra phải có hàng nghìn request (ở tải thực tế) bị chậm,
-// nhưng closed-loop chỉ ghi nhận ĐÚNG 1 mẫu chậm. Đuôi phân phối bị "xóa sổ".
+// The problem is coordinated omission: when the server stalls for 500 ms, the client stalls
+// with it. At a real arrival rate, thousands of requests would have been delayed during that
+// stall, but the closed loop records exactly ONE slow sample. The tail is erased.
 //
 // Usage: closed_loop --host 127.0.0.1 --port 8080 --requests 20000 --out results/closed
 
@@ -23,7 +23,8 @@ int main(int argc, char** argv) {
     int port = (int)arg_int(argc, argv, "--port", 8080);
     long long requests = arg_int(argc, argv, "--requests", 20000);
     std::string out = arg_str(argc, argv, "--out", "results/closed");
-    // Nếu > 0: tạo thêm histogram "đã bù CO" kiểu HdrHistogram (chỉ để so sánh).
+    // If > 0: also build a histogram with HdrHistogram's coordinated-omission correction
+    // (for comparison only).
     long long expected_interval_us = arg_int(argc, argv, "--expected-interval-us", 0);
 
     NetInit net;
@@ -33,7 +34,7 @@ int main(int argc, char** argv) {
     socket_t s = tcp_connect(host, (uint16_t)port);
     if (s == TL_INVALID_SOCKET) { std::fprintf(stderr, "connect failed\n"); return 1; }
 
-    // Pre-allocate trước khi đo.
+    // Everything is allocated before the measurement starts.
     HdrHistogram hist, corrected;
     HttpResponseParser parser;
     char buf[4096];
@@ -60,7 +61,7 @@ int main(int argc, char** argv) {
 
     std::printf("achieved throughput: %.1f req/s (client is paced by the server = coordinated omission)\n",
                 (double)requests / elapsed_s);
-    // Spec Task 2: in p50/p90/p99 — p99 trông "đẹp". In thêm phần đuôi để thấy sự thật.
+    // p50/p90/p99 look fine here; the full summary below shows what they hide.
     std::printf("p50 = %.3f ms | p90 = %.3f ms | p99 = %.3f ms   <-- what a typical dashboard shows\n",
                 hist.value_at_percentile(50) / 1e6, hist.value_at_percentile(90) / 1e6,
                 hist.value_at_percentile(99) / 1e6);

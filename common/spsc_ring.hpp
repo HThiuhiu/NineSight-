@@ -1,12 +1,15 @@
-// spsc_ring.hpp — Lock-free Single-Producer/Single-Consumer ring buffer.
+// spsc_ring.hpp - lock-free single-producer / single-consumer ring buffer.
 //
-// Dùng để nối các thread của open-loop harness (scheduler -> sender -> receiver)
-// mà không cần mutex. Bộ nhớ cấp phát 1 lần ở constructor; push/pop không allocate.
-// push() KHÔNG BAO GIỜ block: nếu đầy thì trả false để caller tự quyết định
-// (scheduler sẽ ghi nhận "dropped" thay vì dừng lịch).
+// It joins the threads of the open-loop harness (scheduler -> sender -> receiver) without a
+// mutex. Memory is allocated once, in the constructor; push() and pop() never allocate.
+// push() never blocks: on a full ring it returns false and the caller decides what to do
+// (the scheduler counts a "dropped" send and keeps to its schedule).
+//
+// Exactly one thread may call push() and exactly one thread may call pop().
 #pragma once
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <vector>
 
@@ -15,42 +18,47 @@ namespace tl {
 template <typename T>
 class SpscRing {
 public:
-    explicit SpscRing(size_t capacity_pow2) : mask_(capacity_pow2 - 1), buf_(capacity_pow2) {}
+    explicit SpscRing(size_t capacity_pow2) : mask_(capacity_pow2 - 1), buf_(capacity_pow2) {
+        assert(capacity_pow2 > 0 && (capacity_pow2 & mask_) == 0 && "capacity must be a power of two");
+    }
 
     bool push(const T& v) {
         size_t h = head_.load(std::memory_order_relaxed);
-        if (h - tail_cache_ > mask_) {  // có vẻ đầy -> đọc lại tail thật
+        if (h - tail_cache_ > mask_) {  // looks full: re-read the real tail
             tail_cache_ = tail_.load(std::memory_order_acquire);
             if (h - tail_cache_ > mask_) return false;
         }
         buf_[h & mask_] = v;
-        head_.store(h + 1, std::memory_order_release);
+        head_.store(h + 1, std::memory_order_release);  // publishes the slot to the consumer
         return true;
     }
 
     bool pop(T& out) {
         size_t t = tail_.load(std::memory_order_relaxed);
-        if (t == head_cache_) {
+        if (t == head_cache_) {  // looks empty: re-read the real head
             head_cache_ = head_.load(std::memory_order_acquire);
             if (t == head_cache_) return false;
         }
         out = buf_[t & mask_];
-        tail_.store(t + 1, std::memory_order_release);
+        tail_.store(t + 1, std::memory_order_release);  // frees the slot for the producer
         return true;
     }
 
+    // Approximate when called from a third thread. The tail is read first: the head can only
+    // grow afterwards, so the result never wraps below zero.
     size_t size_approx() const {
-        return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
+        const size_t t = tail_.load(std::memory_order_acquire);
+        return head_.load(std::memory_order_acquire) - t;
     }
 
 private:
     const size_t mask_;
     std::vector<T> buf_;
-    // Tách head/tail ra 2 cache line khác nhau để tránh false sharing.
+    // The producer's and the consumer's fields sit on separate cache lines (no false sharing).
     alignas(64) std::atomic<size_t> head_{0};
-    alignas(64) size_t tail_cache_ = 0;  // chỉ producer dùng
+    alignas(64) size_t tail_cache_ = 0;  // producer only
     alignas(64) std::atomic<size_t> tail_{0};
-    alignas(64) size_t head_cache_ = 0;  // chỉ consumer dùng
+    alignas(64) size_t head_cache_ = 0;  // consumer only
 };
 
 }  // namespace tl

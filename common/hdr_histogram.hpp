@@ -1,13 +1,13 @@
-// hdr_histogram.hpp — HdrHistogram tối giản (header-only), cùng thuật toán bucket
-// với bản gốc của Gil Tene (https://github.com/HdrHistogram/HdrHistogram_c).
+// hdr_histogram.hpp - a minimal header-only HdrHistogram, with the same bucket layout as
+// Gil Tene's original (https://github.com/HdrHistogram/HdrHistogram_c).
 //
-// Ý tưởng: lưu count theo dải log-linear. Mỗi "bucket" ứng với một lũy thừa 2,
-// bên trong chia thành sub_bucket_count ô tuyến tính -> sai số tương đối cố định
-// (3 significant digits => sai số <= 0.1%) trên toàn dải [1ns, 1 giờ].
-// Bộ nhớ cố định (~ vài trăm KB) bất kể ghi bao nhiêu triệu mẫu => không OOM.
+// Idea: counts are kept in log-linear ranges. Each "bucket" covers one power of two and is
+// split into sub_bucket_count linear slots, so the relative error is fixed (3 significant
+// digits: at most 0.1%) over the whole range [1 ns, 1 hour].
+// Memory is fixed (a few hundred KB) however many millions of samples are recorded.
 //
-// Toàn bộ bộ nhớ được cấp phát MỘT LẦN trong constructor. record() là O(1),
-// không allocate, không lock (mỗi thread giữ histogram riêng, merge sau khi đo).
+// All memory is allocated ONCE, in the constructor. record() is O(1), does not allocate and
+// takes no lock (each thread owns its histogram; they are merged after the measurement).
 #pragma once
 
 #include <cmath>
@@ -29,7 +29,7 @@ public:
         sub_bucket_half_count_ = sub_bucket_count_ / 2;
         sub_bucket_mask_ = (sub_bucket_count_ - 1) << unit_magnitude_;
 
-        // Số bucket cần để phủ tới `highest`.
+        // Number of buckets needed to reach `highest`.
         int64_t smallest_untrackable = sub_bucket_count_ << unit_magnitude_;
         bucket_count_ = 1;
         while (smallest_untrackable <= highest) {
@@ -37,10 +37,10 @@ public:
             smallest_untrackable <<= 1;
             bucket_count_++;
         }
-        counts_.assign((size_t)((bucket_count_ + 1) * sub_bucket_half_count_), 0);  // allocate duy nhất
+        counts_.assign((size_t)((bucket_count_ + 1) * sub_bucket_half_count_), 0);  // the only allocation
     }
 
-    // Hot path: không allocate, không branch nặng.
+    // Hot path: no allocation, no heavy branching.
     inline bool record(int64_t value, int64_t count = 1) {
         if (value < 0 || value > highest_) { overflow_ += count; return false; }
         counts_[(size_t)counts_index(value)] += count;
@@ -50,9 +50,10 @@ public:
         return true;
     }
 
-    // Cơ chế "bù CO" kinh điển của HdrHistogram cho closed-loop: nếu mẫu dài hơn
-    // khoảng chờ kỳ vọng, chèn thêm các mẫu "lẽ ra phải có" (value - k*interval).
-    // Chỉ dùng để SO SÁNH; open-loop đo đúng ngay từ đầu nên không cần.
+    // HdrHistogram's classic coordinated-omission correction for closed-loop data: if a sample
+    // is longer than the expected interval, add the samples that "should have been there"
+    // (value - k * interval). For COMPARISON only; the open-loop harness measures from the
+    // intended send time and needs no correction.
     void record_corrected(int64_t value, int64_t expected_interval) {
         record(value);
         if (expected_interval <= 0) return;
@@ -92,7 +93,7 @@ public:
         return std::sqrt(s / (double)total_);
     }
 
-    // Giá trị tại percentile p (0..100), trả về highest-equivalent value như bản gốc.
+    // Value at percentile p (0..100); returns the highest equivalent value, as the original does.
     int64_t value_at_percentile(double p) const {
         if (total_ == 0) return 0;
         if (p > 100.0) p = 100.0;
@@ -106,8 +107,8 @@ public:
         return max_;
     }
 
-    // Xuất định dạng .hgrm (tương thích HdrHistogram plotter).
-    // value_scale: chia giá trị cho hệ số này (vd 1e6 để ra millisecond).
+    // Write the .hgrm format (readable by the HdrHistogram plotter).
+    // value_scale: values are divided by it (1e6 turns nanoseconds into milliseconds).
     void write_hgrm(FILE* f, double value_scale = 1e6, int ticks_per_half_distance = 5) const {
         std::fprintf(f, "%12s %14s %10s %14s\n\n", "Value", "Percentile", "TotalCount", "1/(1-Percentile)");
         if (total_ == 0) return;
@@ -122,8 +123,8 @@ public:
             }
             std::fprintf(f, "%12.3f %1.12f %10lld %14.2f\n", (double)v / value_scale, pct,
                          (long long)cnt, 1.0 / (1.0 - pct));
-            // Bước nhảy giảm một nửa mỗi khi khoảng cách tới 100% giảm một nửa
-            // => mật độ điểm tăng dần ở phía đuôi (p99, p99.9, p99.99...).
+            // The step halves every time the distance to 100% halves, so the points get
+            // denser towards the tail (p99, p99.9, p99.99, ...).
             double half_distance = std::pow(2.0, std::floor(std::log2(100.0 / (100.0 - level))) + 1.0);
             level += 100.0 / (ticks_per_half_distance * half_distance);
         }
@@ -132,7 +133,8 @@ public:
         std::fprintf(f, "#[Buckets = %12d, SubBuckets     = %12lld]\n", bucket_count_, (long long)sub_bucket_count_);
     }
 
-    // Xuất bucket thô (value_ns,count) — Python đọc file này để tái tạo phân phối chính xác.
+    // Write the raw buckets (value_ns,count). The Python analysis rebuilds the exact
+    // distribution from this file.
     void write_buckets_csv(FILE* f) const {
         std::fprintf(f, "value_ns,count\n");
         for (size_t i = 0; i < counts_.size(); ++i)
@@ -157,7 +159,7 @@ private:
                (sub_bucket_index - sub_bucket_half_count_);
     }
 
-    // Trả về (giá trị thấp nhất của ô, độ rộng ô) cho counts index i.
+    // (lowest value of the slot, width of the slot) for counts index i.
     struct Range { int64_t lo; int64_t width; };
     inline Range value_at_index(int64_t i) const {
         int bucket_index = (int)(i >> sub_bucket_half_count_magnitude_) - 1;

@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+      - name: Build and unit tests (C++ and Python)
+        run: make all test PYTHON=python
+      # A short end-to-end run: server, both load testers, EVT and the figures.
+      # It checks that the whole pipeline works on Linux; a shared CI machine is too noisy
+      # for the numbers themselves to mean anything.
+      - name: Short end-to-end run
+        run: >
+          DENSE_SECONDS=2 SPARSE_SECONDS=10 SPARSE_EVERY=2 LONG_SECONDS=30 CLOSED_REQUESTS=5000
+          OUTDIR=/tmp/ninesight-smoke PYTHON=python bash scripts/run_demo.sh

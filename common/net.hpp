@@ -1,4 +1,4 @@
-// net.hpp — lớp bọc socket tối giản cho Windows (Winsock2) và POSIX.
+// net.hpp - thin socket wrapper for Windows (Winsock2) and POSIX.
 #pragma once
 
 #include <cstdint>
@@ -15,8 +15,10 @@
   #define TL_SHUT_RDWR SD_BOTH
 #else
   #include <arpa/inet.h>
+  #include <csignal>
   #include <netinet/in.h>
   #include <netinet/tcp.h>
+  #include <sys/select.h>
   #include <sys/socket.h>
   #include <unistd.h>
   using socket_t = int;
@@ -32,6 +34,9 @@ struct NetInit {
 #ifdef _WIN32
         WSADATA w;
         WSAStartup(MAKEWORD(2, 2), &w);
+#else
+        // A send() to a peer that has closed must return an error, not kill the process.
+        std::signal(SIGPIPE, SIG_IGN);
 #endif
     }
     ~NetInit() {
@@ -41,7 +46,7 @@ struct NetInit {
     }
 };
 
-// shutdown() trước close() để đánh thức thread đang block trong send()/recv().
+// shutdown() before close() wakes a thread that is blocked in send() or recv().
 inline void tl_shutdown(socket_t s) { shutdown(s, TL_SHUT_RDWR); }
 
 inline void set_nodelay(socket_t s) {
@@ -90,12 +95,12 @@ inline bool send_all(socket_t s, const char* buf, int len) {
     return true;
 }
 
-// Bộ đếm HTTP response cho kết nối keep-alive/pipelined.
-// Đọc stream byte, đếm số response hoàn chỉnh (header + Content-Length body).
-// Không allocate: buffer cố định do caller cấp.
+// Counts complete HTTP responses on a keep-alive / pipelined connection.
+// It reads the byte stream and counts each finished response (headers + Content-Length body).
+// No allocation: the line buffer has a fixed size.
 class HttpResponseParser {
 public:
-    // Nạp thêm n byte, trả về số response hoàn chỉnh vừa parse được.
+    // Feed n more bytes; returns how many responses were completed by them.
     int feed(const char* data, int n) {
         int done = 0;
         for (int i = 0; i < n; ++i) {
@@ -104,11 +109,11 @@ public:
                 if (--body_left_ == 0) { ++done; reset(); }
                 continue;
             }
-            // Bắt dòng header "Content-Length: N" (đơn giản hóa cho dummy server).
+            // Only the "Content-Length: N" header matters (enough for the test server).
             if (line_len_ < (int)sizeof(line_) - 1) line_[line_len_++] = c;
             if (c == '\n') {
                 line_[line_len_] = 0;
-                if (line_len_ <= 2) {  // dòng trống => hết header
+                if (line_len_ <= 2) {  // empty line: end of headers
                     if (content_length_ == 0) { ++done; reset(); }
                     else body_left_ = content_length_;
                 } else if (std::strncmp(line_, "Content-Length:", 15) == 0) {

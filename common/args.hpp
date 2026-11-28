@@ -1,4 +1,4 @@
-// args.hpp — parse tham số dòng lệnh dạng "--key value" (tối giản).
+// args.hpp - minimal "--key value" command-line parsing.
 #pragma once
 
 #include <cstdlib>
