@@ -117,7 +117,7 @@ def style(ax, title: str) -> None:
     for side in ("left", "bottom"):
         ax.spines[side].set_color(GRID)
     ax.tick_params(colors=INK_2, labelsize=9)
-    ax.set_title(title, loc="left", color=INK, fontsize=12, fontweight="semibold")
+    ax.set_title(title, loc="left", color=INK, fontsize=12, fontweight="bold")
 
 
 def nines_axis(ax, max_nines: int) -> None:
@@ -188,8 +188,13 @@ def plot_evt(truth: BucketDist, samples: dict[str, np.ndarray], tail_fraction: f
             gt = float(truth.quantile(p))
             err = (est - gt) / gt * 100
             lo, hi = rep.ci.get(p, (est, est))
-            ax.errorbar([inv], [est / 1e6], yerr=[[(est - lo) / 1e6], [(hi - est) / 1e6]], fmt="o", color=color,
-                        markersize=7, markeredgecolor=SURFACE, markeredgewidth=1.5, elinewidth=1.5, capsize=4)
+            # Draw the interval [lo, hi] itself, then the estimate. With very few independent events
+            # the bootstrap interval may not contain the point estimate, so the bar cannot be given
+            # as distances from it.
+            ax.errorbar([inv], [(lo + hi) / 2e6], yerr=[(hi - lo) / 2e6], fmt="none", ecolor=color,
+                        elinewidth=1.5, capsize=4)
+            ax.plot([inv], [est / 1e6], "o", color=color, markersize=7, markeredgecolor=SURFACE,
+                    markeredgewidth=1.5)
             ax.annotate(f"{err:+.1f}%", (inv, est / 1e6), xytext=(8, dy), textcoords="offset points",
                         color=INK, fontsize=8)
             res["targets"][f"p{p*100:g}"] = {"truth_ms": gt / 1e6, "evt_ms": est / 1e6, "error_pct": err,
